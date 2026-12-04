@@ -48,3 +48,64 @@ jobs:
 
       - name: Detection de secrets
         run: gitleaks git -v --no-banner --redact .
+
+  revue-ia:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    needs:
+      - qualite
+      - secrets
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Verifier le secret COPILOT_PAT
+        id: pat
+        env:
+          COPILOT_PAT: ${{ secrets.COPILOT_PAT }}
+        run: |
+          if [ -z "$COPILOT_PAT" ]; then
+            echo "revue IA sautée"
+            echo "disponible=non" >> "$GITHUB_OUTPUT"
+          else
+            echo "disponible=oui" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.pat.outputs.disponible == 'oui'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        if: steps.pat.outputs.disponible == 'oui'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Installation de Copilot CLI
+        if: steps.pat.outputs.disponible == 'oui'
+        run: npm install -g @github/copilot
+
+      - name: Ecriture du diff de la PR
+        if: steps.pat.outputs.disponible == 'oui'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: git diff "$BASE"..."$HEAD" -- . ':(exclude)package-lock.json' > pr.diff
+
+      - name: Revue par l'agent relecteur-pr
+        if: steps.pat.outputs.disponible == 'oui'
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_PAT }}
+        run: >-
+          copilot -p "Relis la pull request dont le diff est dans pr.diff, selon ta consigne."
+          --agent relecteur-pr -s --no-ask-user --allow-all-tools
+          --deny-tool=write --deny-tool=shell --max-ai-credits 30 > revue.md
+
+      - name: Publication de la revue
+        if: steps.pat.outputs.disponible == 'oui'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMERO_PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$NUMERO_PR" --body-file revue.md
